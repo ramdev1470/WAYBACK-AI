@@ -6,8 +6,10 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.location.Location;
+import android.location.LocationListener;
 import android.location.LocationManager;
 import android.os.Bundle;
+import android.os.Looper;
 import android.net.Uri;
 import android.view.Gravity;
 import android.view.View;
@@ -24,16 +26,27 @@ import ai.wayback.app.map.MapVisualStyle;
 import ai.wayback.app.tracking.LocationTrackingService;
 import org.maplibre.android.MapLibre;
 import org.maplibre.android.camera.CameraPosition;
+import org.maplibre.android.camera.CameraUpdateFactory;
 import org.maplibre.android.geometry.LatLng;
+import org.maplibre.android.location.LocationComponent;
+import org.maplibre.android.location.LocationComponentActivationOptions;
+import org.maplibre.android.location.modes.CameraMode;
+import org.maplibre.android.location.modes.RenderMode;
+import org.maplibre.android.maps.MapLibreMap;
 import org.maplibre.android.maps.MapView;
+import org.maplibre.android.maps.Style;
 
 /** A small dependency-free product shell for the foreground-tracking V0.1 flow. */
 public final class MainActivity extends Activity {
     private static final int LOCATION_REQUEST = 300;
+    private static final int LOCATE_REQUEST = 302;
     private WaybackDatabase database;
     private LinearLayout content;
     private TextView status;
     private MapView mapView;
+    private MapLibreMap mapLibreMap;
+    private Style loadedStyle;
+    private LocationListener pendingFixListener;
     private boolean mapLibreInitialized;
 
     @Override public void onCreate(Bundle savedInstanceState) {
@@ -62,21 +75,53 @@ public final class MainActivity extends Activity {
         content.addView(text("Live journey", 22));
         addMap();
         content.addView(text("WAYBACK records your observed location only after you explicitly start tracking. A visible notification lets you pause or stop at any time.", 16));
+        Button locate = button("Locate me"); locate.setOnClickListener(v -> locateMe()); content.addView(locate);
         Button start = button("Start foreground tracking"); start.setOnClickListener(v -> requestAndStart()); content.addView(start);
         Button pause = button("Pause tracking"); pause.setOnClickListener(v -> sendTrackingAction(LocationTrackingService.ACTION_PAUSE)); content.addView(pause);
         Button stop = button("Stop and save trip"); stop.setOnClickListener(v -> sendTrackingAction(LocationTrackingService.ACTION_STOP)); content.addView(stop);
         content.addView(text("3D remains an optional renderer proof. This screen records the personal route locally and does not depend on network coverage.", 14));
     }
 
+    private void locateMe() {
+        if (hasLocationPermission()) {
+            enableLocationOnMap();
+            centerOnUserLocation();
+            return;
+        }
+        requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION}, LOCATE_REQUEST);
+    }
+
     private void requestAndStart() {
-        if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED || checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED) { startTracking(); return; }
+        if (hasLocationPermission()) {
+            enableLocationOnMap();
+            centerOnUserLocation();
+            startTracking();
+            return;
+        }
         requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION}, LOCATION_REQUEST);
+    }
+
+    private boolean hasLocationPermission() {
+        return checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+            || checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
     }
 
     @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(requestCode, permissions, results);
-        if (requestCode == LOCATION_REQUEST && results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) startTracking();
-        else status.setText("Location permission was not granted. You can still browse local memories and trips.");
+        boolean granted = false;
+        for (int result : results) {
+            if (result == PackageManager.PERMISSION_GRANTED) { granted = true; break; }
+        }
+        if (requestCode == LOCATION_REQUEST && granted) {
+            enableLocationOnMap();
+            centerOnUserLocation();
+            startTracking();
+        } else if (requestCode == LOCATE_REQUEST && granted) {
+            enableLocationOnMap();
+            centerOnUserLocation();
+        } else if (requestCode == LOCATION_REQUEST || requestCode == LOCATE_REQUEST) {
+            status.setText("Location permission was not granted. You can still browse local memories and trips.");
+        }
     }
 
     private void startTracking() {
@@ -124,7 +169,7 @@ public final class MainActivity extends Activity {
         content.addView(mapView, new LinearLayout.LayoutParams(-1, dp(300)));
         String styleUrl = MapVisualStyle.INITIAL_STYLE + "?key=" + Uri.encode(BuildConfig.MAPTILER_API_KEY);
         mapView.getMapAsync(map -> {
-            map.setStyle(styleUrl);
+            mapLibreMap = map;
             LatLng initialPosition = lastKnownMapPosition();
             boolean hasKnownPosition = initialPosition != null;
             if (!hasKnownPosition) initialPosition = new LatLng(20.5937, 78.9629);
@@ -132,9 +177,64 @@ public final class MainActivity extends Activity {
                 .target(initialPosition)
                 .zoom(hasKnownPosition ? 15.0 : 3.6)
                 .build());
+            map.setStyle(styleUrl, style -> {
+                loadedStyle = style;
+                enableLocationOnMap();
+            });
         });
         mapView.onStart();
         mapView.onResume();
+    }
+
+    private void enableLocationOnMap() {
+        if (mapLibreMap == null || loadedStyle == null || !hasLocationPermission()) return;
+        LocationComponent locationComponent = mapLibreMap.getLocationComponent();
+        if (!locationComponent.isLocationComponentActivated()) {
+            locationComponent.activateLocationComponent(
+                LocationComponentActivationOptions.builder(this, loadedStyle)
+                    .useDefaultLocationEngine(true)
+                    .build()
+            );
+        }
+        locationComponent.setLocationComponentEnabled(true);
+        locationComponent.setCameraMode(CameraMode.TRACKING);
+        locationComponent.setRenderMode(RenderMode.COMPASS);
+    }
+
+    private void centerOnUserLocation() {
+        if (mapLibreMap == null || !hasLocationPermission()) return;
+        LatLng known = lastKnownMapPosition();
+        if (known != null) {
+            mapLibreMap.animateCamera(CameraUpdateFactory.newLatLngZoom(known, 16.0));
+        }
+        LocationManager manager = (LocationManager) getSystemService(LOCATION_SERVICE);
+        if (manager == null) return;
+        stopPendingFixListener();
+        pendingFixListener = new LocationListener() {
+            @Override public void onLocationChanged(Location location) {
+                stopPendingFixListener();
+                if (mapLibreMap == null) return;
+                if (loadedStyle != null && mapLibreMap.getLocationComponent().isLocationComponentActivated()) {
+                    mapLibreMap.getLocationComponent().forceLocationUpdate(location);
+                }
+                mapLibreMap.animateCamera(CameraUpdateFactory.newLatLngZoom(
+                    new LatLng(location.getLatitude(), location.getLongitude()), 16.0));
+                status.setText("Located (" + Math.round(location.getAccuracy()) + " m accuracy)");
+            }
+        };
+        if (manager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+            manager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, pendingFixListener, Looper.getMainLooper());
+        }
+        if (manager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+            manager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 1000L, 0f, pendingFixListener, Looper.getMainLooper());
+        }
+    }
+
+    private void stopPendingFixListener() {
+        if (pendingFixListener == null) return;
+        LocationManager manager = (LocationManager) getSystemService(LOCATION_SERVICE);
+        if (manager != null) manager.removeUpdates(pendingFixListener);
+        pendingFixListener = null;
     }
 
     private LatLng lastKnownMapPosition() {
@@ -154,7 +254,12 @@ public final class MainActivity extends Activity {
     private EditText input(String hint) { EditText input = new EditText(this); input.setHint(hint); input.setSingleLine(false); return input; }
     private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
     private void clear() { releaseMap(); content.removeAllViews(); }
-    private void releaseMap() { if (mapView != null) { mapView.onPause(); mapView.onStop(); mapView.onDestroy(); mapView = null; } }
+    private void releaseMap() {
+        stopPendingFixListener();
+        mapLibreMap = null;
+        loadedStyle = null;
+        if (mapView != null) { mapView.onPause(); mapView.onStop(); mapView.onDestroy(); mapView = null; }
+    }
     @Override protected void onStart() { super.onStart(); if (mapView != null) mapView.onStart(); }
     @Override protected void onResume() { super.onResume(); if (mapView != null) mapView.onResume(); }
     @Override protected void onPause() { if (mapView != null) mapView.onPause(); super.onPause(); }
