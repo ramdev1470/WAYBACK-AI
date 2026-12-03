@@ -1,0 +1,53 @@
+# Local project mirror / backups
+AGENTS.md
+sources/
+*.zip
+
+# OS & IDE
+.DS_Store
+Thumbs.db
+Desktop.ini
+.idea/
+.vscode/
+.vs/
+
+# Android / Gradle
+.gradle/
+.gradle-user/
+wayback-android/wayback-android/
+build/
+app/build/
+local.properties
+*.apk
+*.aab
+*.jks
+*.keystore
+
+# Unity (cesium-proof)
+cesium-proof/Library/
+cesium-proof/Temp/
+cesium-proof/Obj/
+cesium-proof/Build/
+cesium-proof/Builds/
+cesium-proof/build/
+cesium-proof/UserSettings/
+cesium-proof/MemoryCaptures/
+cesium-proof/Logs/
+cesium-proof/.utmp/
+cesium-proof/.plastic/
+cesium-proof/*.log
+cesium-proof/*.csproj
+cesium-proof/*.unityproj
+cesium-proof/*.sln
+cesium-proof/*.slnx
+cesium-proof/*.suo
+cesium-proof/*.user
+cesium-proof/*.userprefs
+cesium-proof/*.pidb
+cesium-proof/*.booproj
+cesium-proof/*.svd
+cesium-proof/*.pdb
+cesium-proof/*.mdb
+cesium-proof/*.opendb
+cesium-proof/*.VC.db
+cesium-proof/ignore.conf
